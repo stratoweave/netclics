@@ -1,3 +1,4 @@
+import testing
 import std.argparse
 import file
 import std.http
@@ -114,11 +115,17 @@ class _SchemaId:
         self.version = version
         self.format = format
 
-    def __repr__(self):
-        return "(identifier={repr(self.identifier)}, version={repr(self.version)}, format={repr(self.format)})"
-
     def to_named_tuple(self):
         return (identifier=self.identifier, version=self.version, format=self.format)
+
+
+extension _SchemaId(Show):
+    def __str__(self) -> str:
+        base: value = self
+        return str(base)
+
+    def __repr__(self) -> str:
+        return "(identifier={repr(self.identifier)}, version={repr(self.version)}, format={repr(self.format)})"
 
 
 extension _SchemaId (Hashable):
@@ -137,6 +144,25 @@ extension _SchemaId (Hashable):
             _format.hash(h)
         else:
             "".hash(h)
+
+
+# Keep the rendering check here so _SchemaId remains module-private.
+mut def _test_schema_id_show() -> None:
+    pure def rendered[A(Show)](item: A) -> str:
+        return repr(item)
+
+    schema = _SchemaId("ietf-interfaces", "2018-02-20", "yang")
+    expected = "(identifier='ietf-interfaces', version='2018-02-20', format='yang')"
+    testing.assertEqual(repr(schema), expected)
+    testing.assertEqual(rendered(schema), expected)
+    testing.assertEqual(repr(_SchemaId("example", None, None)), "(identifier='example', version=None, format=None)")
+    testing.assertTrue(str(schema).startswith("<"), "Expected inherited value formatting for str")
+    cache: dict[_SchemaId, str] = {}
+    try:
+        missing = cache[schema]
+        raise AssertionError("Expected a missing schema to raise KeyError, got: " + missing)
+    except KeyError as error:
+        testing.assertTrue(expected in repr(error), "Expected the schema repr in KeyError: " + repr(error))
 
 
 actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name: str, platform: str, schema_registry: swdev.SchemaRegistry,
