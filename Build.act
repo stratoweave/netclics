@@ -6,8 +6,8 @@ dependencies = {
     ),
     "netcli": (
         repo_url="https://github.com/stratoweave/netcli.git",
-        url="https://github.com/stratoweave/netcli/archive/0e76dd1a8c4c984abdfaeda6e18d2b49ab4af16d.zip",
-        hash="N-V-__8AAIwRAgDN_E89UCQpk15ci3kZzaGZnqeYbjksGCa5"
+        url="https://github.com/stratoweave/netcli/archive/bf6e230ea25802db50a7bf7127a46038e52751b6.zip",
+        hash="N-V-__8AAIMUAgBEwBBTiSwBe0pUHSBukQ3JayEGYqkIVaaG"
     ),
     "stratoweave": (
         repo_url="https://github.com/stratoweave/stratoweave",
