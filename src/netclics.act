@@ -1498,7 +1498,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             fetch_module_sets: set[str] = set()
             failed_modules: set[str] = set()
 
-            def list_schemas(c: netconf.Client, schema_list: list[(identifier: str, namespace: str, version: str, format: str)], error: ?netconf.NetconfError):
+            def list_schemas(c: netconf.Client, schema_list: list[(identifier: str, namespace: str, version: str, format: str)], library: str, error: ?netconf.NetconfError):
                 if _is_inactive() or session != _session:
                     c.close()
                     _log.debug("Ignoring list_schemas callback from earlier session or inactive device", {"device": instance_id, "state": state})
