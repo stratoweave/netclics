@@ -244,13 +244,13 @@ actor ConfigChangeWatcher(read_cap: file.ReadFileCap,
             except Exception as e:
                 _log.error("Config file changed but decode failed", {"path": config_path, "error": str(e)})
             else:
-                def on_reload_done(error: ?Exception):
+                def reload_finished(error: ?Exception):
                     if error is None:
                         _log.info("Reloaded configuration after file change", {"path": config_path})
                     else:
                         _log.error("Failed to reload configuration after file change", {"path": config_path, "error": str(error)})
 
-                reload_config_fn(new_config, on_reload_done)
+                reload_config_fn(new_config, reload_finished)
 
         after poll_interval_seconds: _poll()
 
