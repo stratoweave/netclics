@@ -339,7 +339,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
             _log.info("Attempting NETCONF connection", {"attempt": retry_count, "host": ip_address, "port": netconf_port, "unlimited": True if max_retries is None else False})
 
-            def on_connect(client: ?netconf.Client, error: ?Exception):
+            def connected(client: ?netconf.Client, error: ?Exception):
                 if _is_inactive():
                     if client is not None:
                         client.close()
@@ -371,7 +371,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             # Create new client for this attempt
             netconf.Client(
                 net.TCPConnectCap(net.TCPCap(net.NetCap(auth))),
-                on_connect=on_connect,
+                on_connect=connected,
                 on_notif=None,
                 address=ip_address,
                 username=username,
@@ -419,13 +419,13 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
     def _edit_config_with_retry(client: netconf.Client, config: list[xml.Node], cb: action(netconf.Client, ?netconf.NetconfError) -> None, datastore: str="running", default_operation: ?str=None):
         def attempt_edit(attempt: int):
-            def on_edit_done(c: netconf.Client, error: ?netconf.NetconfError):
+            def edit_finished(c: netconf.Client, error: ?netconf.NetconfError):
                 if error is not None and _is_locked_edit_config_error(error) and attempt < edit_config_retry_attempts:
                     _log.warning("Edit-config locked; retrying", {"attempt": attempt, "max_attempts": edit_config_retry_attempts, "delay_seconds": edit_config_retry_delay, "error": error})
                     after float(edit_config_retry_delay): attempt_edit(attempt + 1)
                     return
                 cb(c, error)
-            client.edit_config(config, on_edit_done, datastore, default_operation=default_operation)
+            client.edit_config(config, edit_finished, datastore, default_operation=default_operation)
         attempt_edit(1)
 
     def _rollback_to_config(base_xml, base_gdata, final_gdata, result_callback: action(?Exception) -> None):
@@ -457,10 +457,10 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
         _log.info("Starting NETCONF rollback", {"username": username, "host": ip_address, "port": netconf_port})
 
-        def on_connect_success(client: netconf.Client):
+        def connected(client: netconf.Client):
             _log.info("NETCONF client connected successfully for rollback")
 
-            def on_edit_config_done(client: netconf.Client, error: ?netconf.NetconfError):
+            def edit_config_finished(client: netconf.Client, error: ?netconf.NetconfError):
                 _log.debug("Rollback edit-config response received")
                 if error is not None:
                     _log.error("Rollback edit-config failed with NETCONF error", {"error": error})
@@ -472,9 +472,9 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
                     # Now commit the rollback
                     _log.debug("Sending rollback commit request")
-                    client.commit(on_commit_done)
+                    client.commit(commit_finished)
 
-            def on_commit_done(client: netconf.Client, error: ?netconf.NetconfError):
+            def commit_finished(client: netconf.Client, error: ?netconf.NetconfError):
                 _log.debug("Rollback commit response received")
                 if error is not None:
                     _log.error("Rollback commit failed with NETCONF error", {"error": error})
@@ -493,36 +493,36 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             else:
                 # On all other platforms we replace the config with base
                 op = "replace"
-            _edit_config_with_retry(client, target_config, on_edit_config_done if has_candidate() else on_commit_done, target_datastore(), default_operation=op)
+            _edit_config_with_retry(client, target_config, edit_config_finished if has_candidate() else commit_finished, target_datastore(), default_operation=op)
 
-        def on_connect_failure(error: Exception):
+        def connect_failed(error: Exception):
             _log.error("NETCONF rollback connection failed after retries", {"error": str(error)})
             state = "ready"
             result_callback(error)
 
         # Create NETCONF client for rollback (limited retries)
         _log.info("Creating NETCONF client connection for rollback")
-        create_netconf_client_with_retry(username, password, on_connect_success, on_connect_failure, max_retries=5)
+        create_netconf_client_with_retry(username, password, connected, connect_failed, max_retries=5)
 
     def _clear_iosxe_archive_log(callback: action(?Exception) -> None):
         """Clear the IOS XE archive log to ensure clean configuration state"""
         _log.info("Clearing IOS XE archive log")
 
-        def on_client_success(client: router_client.Client):
+        def client_obtained(client: router_client.Client):
             _log.debug("CLI client ready, clearing archive log")
-            def on_clear_complete(err: ?Exception, response: ?str):
+            def clear_finished(err: ?Exception, response: ?str):
                 if err is not None:
                     _log.warning("Failed to clear archive log", {"error": str(err)})
                 else:
                     _log.info("Archive log cleared successfully")
                 callback(None)
-            client.cmd(on_clear_complete, "clear archive log config force")
+            client.cmd(clear_finished, "clear archive log config force")
 
-        def on_client_error(error: Exception):
+        def client_failed(error: Exception):
             _log.error("Failed to get CLI client for archive clearing", {"error": str(error)})
             callback(error)
 
-        _get_or_create_cli_client(on_client_success, on_client_error)
+        _get_or_create_cli_client(client_obtained, client_failed)
 
     def _get_or_create_netconf_client(on_success: action(netconf.Client) -> None, on_error: action(Exception) -> None):
         """Get existing NETCONF client or create a new one for conversion operations"""
@@ -539,17 +539,17 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 on_error(Exception("No credentials available"))
                 return
 
-            def on_connect_success(client: netconf.Client):
+            def connected(client: netconf.Client):
                 conversion_netconf_client = client
                 _log.info("NETCONF client created and stored for reuse")
                 on_success(client)
 
-            def on_connect_failure(error: Exception):
+            def connect_failed(error: Exception):
                 _log.error("Failed to create NETCONF client", {"error": str(error)})
                 _mark_error("NETCONF connection failed after retries: " + str(error))
                 on_error(error)
 
-            create_netconf_client_with_retry(username, password, on_connect_success, on_connect_failure, max_retries=5)
+            create_netconf_client_with_retry(username, password, connected, connect_failed, max_retries=5)
 
     def _get_or_create_cli_client(on_success: action(router_client.Client) -> None, on_error: action(Exception) -> None):
         """Get existing CLI client or create a new one for conversion operations"""
@@ -578,7 +578,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 on_error(Exception("Unrecognized device platform: {device_platform}"))
                 return
 
-            def on_connect(client: router_client.Client, error: ?Exception):
+            def connected(client: router_client.Client, error: ?Exception):
                 if error is not None:
                     ccc = conversion_cli_client
                     if ccc is not None and ccc is client:
@@ -601,7 +601,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 address=ip_address,
                 username=username,
                 password=password,
-                on_connect=on_connect,
+                on_connect=connected,
                 port=ssh_port,
                 device_type=device_type,
                 skip_host_key_check=True,
@@ -615,8 +615,8 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
         """Force IOS-XE to sync CLI config to NETCONF datastore via cisco-ia:sync-from RPC"""
         _log.info("Triggering IOS-XE sync-from RPC")
 
-        def on_client_success(client: netconf.Client):
-            def on_rpc_done(client: netconf.Client, response: ?xml.Node, error: ?netconf.NetconfError):
+        def client_obtained(client: netconf.Client):
+            def rpc_finished(client: netconf.Client, response: ?xml.Node, error: ?netconf.NetconfError):
                 if error is not None:
                     _log.error("IOS-XE sync-from RPC failed", {"error": str(error)})
                     callback(Exception(f"sync-from RPC failed: {error}"))
@@ -626,13 +626,13 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
             # Build cisco-ia:sync-from RPC
             sync_from_node = xml.Node("sync-from", [(None, CISCO_IA_NS)], children=[])
-            client.rpc(sync_from_node, on_rpc_done)
+            client.rpc(sync_from_node, rpc_finished)
 
-        def on_client_error(error: Exception):
+        def client_failed(error: Exception):
             _log.error("Failed to get NETCONF client for sync-from", {"error": str(error)})
             callback(error)
 
-        _get_or_create_netconf_client(on_client_success, on_client_error)
+        _get_or_create_netconf_client(client_obtained, client_failed)
 
     def _iosxe_poll_sync_complete(callback: action(?Exception) -> None, max_attempts: int=30, poll_interval: float=1.0):
         """Poll cisco-ia:is-syncing until sync is complete"""
@@ -644,8 +644,8 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 callback(Exception(f"Sync polling timed out after {max_attempts} attempts"))
                 return
 
-            def on_client_success(client: netconf.Client):
-                def on_rpc_done(client: netconf.Client, response: ?xml.Node, error: ?netconf.NetconfError):
+            def client_obtained(client: netconf.Client):
+                def rpc_finished(client: netconf.Client, response: ?xml.Node, error: ?netconf.NetconfError):
                     if error is not None:
                         _log.error("IOS-XE is-syncing RPC failed", {"error": str(error), "attempt": attempt + 1})
                         callback(Exception(f"is-syncing RPC failed: {error}"))
@@ -671,13 +671,13 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
                 # Build cisco-ia:is-syncing RPC
                 is_syncing_node = xml.Node("is-syncing", [(None, CISCO_IA_NS)], children=[])
-                client.rpc(is_syncing_node, on_rpc_done)
+                client.rpc(is_syncing_node, rpc_finished)
 
-            def on_client_error(error: Exception):
+            def client_failed(error: Exception):
                 _log.error("Failed to get NETCONF client for is-syncing poll", {"error": str(error)})
                 callback(error)
 
-            _get_or_create_netconf_client(on_client_success, on_client_error)
+            _get_or_create_netconf_client(client_obtained, client_failed)
 
         poll(0)
 
@@ -685,17 +685,17 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
         """Full IOS-XE sync workflow: sync-from -> poll is-syncing -> get-config"""
         _log.info("Starting IOS-XE sync and config retrieval")
 
-        def on_sync_from_done(error: ?Exception):
+        def sync_from_finished(error: ?Exception):
             if error is not None:
                 _log.warning("sync-from failed, continuing with poll", {"error": str(error)})
-            _iosxe_poll_sync_complete(on_poll_complete)
+            _iosxe_poll_sync_complete(poll_finished)
 
-        def on_poll_complete(error: ?Exception):
+        def poll_finished(error: ?Exception):
             if error is not None:
                 _log.warning("Sync poll failed, attempting config retrieval anyway", {"error": str(error)})
             _get_netconf_config_parsed(module_set, callback)
 
-        _iosxe_sync_from(on_sync_from_done)
+        _iosxe_sync_from(sync_from_finished)
 
     def convert(request: ConvertRequest, result_callback: action(?(base_config: str, steps: list[(input: str, config: str, diff: str)]), ?Exception) -> None):
         """Process a conversion request on this device"""
@@ -735,7 +735,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 _log.warning("Unknown target format, using XML", {"target_format": target_format})
                 return gdata.to_xmlstr(pretty=True)
 
-        def on_base_config_retrieved(config_tuple: ?(raw: xml.Node, gdata: ygdata.Node), error: ?Exception):
+        def base_config_retrieved(config_tuple: ?(raw: xml.Node, gdata: ygdata.Node), error: ?Exception):
             """Step 1: Process the retrieved base configuration"""
             if error is not None:
                 _log.error("Failed to retrieve base configuration", {"error": str(error)})
@@ -766,13 +766,13 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 # Format base config for response
                 if request.target_format == "cli":
                     # CLI needs special handling
-                    _get_cli_config(on_base_cli_retrieved)
+                    _get_cli_config(base_cli_retrieved)
                 else:
                     # Format gdata for response
                     base_config_formatted = format_gdata_output(parsed_gdata, request.target_format)
-                    on_base_formatted()
+                    base_formatted()
 
-        def on_base_cli_retrieved(cli_config: ?str, error: ?Exception):
+        def base_cli_retrieved(cli_config: ?str, error: ?Exception):
             """Handle CLI format for base configuration"""
             if error is not None:
                 _log.error("Failed to get CLI base config", {"error": str(error)})
@@ -783,9 +783,9 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 abort("CLI config is None")
                 return
             base_config_formatted = cli_config
-            on_base_formatted()
+            base_formatted()
 
-        def on_base_formatted():
+        def base_formatted():
             """Step 2: Base config is formatted, now process input steps"""
             _log.info("Base configuration formatted, starting sequential input processing")
 
@@ -797,7 +797,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             if current_step_index >= len(request.input):
                 # All steps completed, now rollback and finalize
                 _log.info("All steps completed, starting rollback")
-                on_all_steps_complete()
+                all_steps_finished()
                 return
 
             _log.info("Processing step", {"step": current_step_index + 1, "of": len(request.input)})
@@ -806,7 +806,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             # on "show archive log ..." to compute the CLI diff. This works for
             # both CLI and NETCONF inputs
             if device_platform == "cisco_iosxe":
-                def on_step_archive_cleared(err: ?Exception):
+                def step_archive_cleared(err: ?Exception):
                     if err is not None:
                         _log.error("Failed to clear archive log before step", {"step": current_step_index + 1, "error": str(err)})
                         abort(f"Failed to clear archive log before step {current_step_index + 1}: {str(err)}")
@@ -814,14 +814,14 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                         _log.debug("Archive log cleared before step", {"step": current_step_index + 1})
                         # Apply current step's configuration
                         current_input = request.input[current_step_index]
-                        _handle_input(request.format, current_input, lambda error: on_step_input_applied(current_step_index, error))
-                _clear_iosxe_archive_log(on_step_archive_cleared)
+                        _handle_input(request.format, current_input, lambda error: step_input_applied(current_step_index, error))
+                _clear_iosxe_archive_log(step_archive_cleared)
             else:
                 # Apply current step's configuration
                 current_input = request.input[current_step_index]
-                _handle_input(request.format, current_input, lambda error: on_step_input_applied(current_step_index, error))
+                _handle_input(request.format, current_input, lambda error: step_input_applied(current_step_index, error))
 
-        def on_step_input_applied(current_step_index: int, error: ?Exception):
+        def step_input_applied(current_step_index: int, error: ?Exception):
             """Called after a step's input has been applied"""
             if error is not None:
                 _log.error("Step input application failed", {"step": current_step_index + 1, "error": str(error)})
@@ -833,11 +833,11 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             # IOS-XE has a delay between CLI commit and NETCONF visibility.
             # Use sync-from RPC and poll is-syncing to ensure consistency.
             if device_platform == "cisco_iosxe" and request.format == "cli":
-                _iosxe_sync_and_get_config(request.module_set, lambda config_tuple, error: on_step_config_retrieved(current_step_index, config_tuple, error))
+                _iosxe_sync_and_get_config(request.module_set, lambda config_tuple, error: step_config_retrieved(current_step_index, config_tuple, error))
             else:
-                _get_netconf_config_parsed(request.module_set, lambda config_tuple, error: on_step_config_retrieved(current_step_index, config_tuple, error))
+                _get_netconf_config_parsed(request.module_set, lambda config_tuple, error: step_config_retrieved(current_step_index, config_tuple, error))
 
-        def on_step_config_retrieved(current_step_index: int, config_tuple: ?(raw: xml.Node, gdata: ygdata.Node), error: ?Exception):
+        def step_config_retrieved(current_step_index: int, config_tuple: ?(raw: xml.Node, gdata: ygdata.Node), error: ?Exception):
             """Process the configuration after a step"""
             if error is not None:
                 _log.error("Failed to retrieve step configuration", {"step": current_step_index + 1, "error": str(error)})
@@ -861,40 +861,40 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
                 # Format config for this step
                 if request.target_format == "cli":
-                    _get_cli_config(lambda cli_config, error: on_step_cli_retrieved(current_step_index, cli_config, error))
+                    _get_cli_config(lambda cli_config, error: step_cli_retrieved(current_step_index, cli_config, error))
                 else:
                     step_config_formatted = format_gdata_output(step_gdata, request.target_format)
-                    on_step_formatted(current_step_index, step_config_formatted)
+                    step_formatted(current_step_index, step_config_formatted)
             else:
                 _log.error("No configuration returned for step", {"step": current_step_index + 1})
                 abort(f"No configuration returned for step {current_step_index + 1}")
 
-        def on_step_cli_retrieved(current_step_index: int, cli_config: ?str, error: ?Exception):
+        def step_cli_retrieved(current_step_index: int, cli_config: ?str, error: ?Exception):
             """Handle CLI format for step configuration"""
             if error is not None:
                 _log.error("Failed to get CLI config for step", {"step": current_step_index + 1, "error": str(error)})
                 abort(f"Failed to get CLI config for step {current_step_index + 1}: {str(error)}")
                 return
             elif cli_config is not None:
-                on_step_formatted(current_step_index, cli_config)
+                step_formatted(current_step_index, cli_config)
                 return
             else:
                 _log.error("CLI config is None for step", {"step": current_step_index + 1})
                 abort(f"CLI config is None for step {current_step_index + 1}")
                 return
 
-        def on_step_formatted(current_step_index: int, step_config: str):
+        def step_formatted(current_step_index: int, step_config: str):
             """Step config formatted, compute diff and store results"""
             _log.info("Computing diff for step", {"step": current_step_index + 1})
 
             # Define callback with closure over step_config and index
-            def on_step_diff_computed_with_config(diff_text: ?str, error: ?Exception):
-                on_step_diff_computed(current_step_index, step_config, diff_text, error)
+            def step_diff_computed_with_config(diff_text: ?str, error: ?Exception):
+                step_diff_computed(current_step_index, step_config, diff_text, error)
 
             # Compute incremental diff
             if request.target_format == "cli":
                 # For CLI, we'll use the CLI diff command
-                _get_cli_diff(on_step_diff_computed_with_config)
+                _get_cli_diff(step_diff_computed_with_config)
             else:
                 # Compute gdata diff
                 current_gdata = steps_gdata[current_step_index]
@@ -905,9 +905,9 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                     # Subsequent steps - diff from previous step
                     previous_step_gdata = steps_gdata[current_step_index - 1]
                     diff_text = _compute_gdata_diff(previous_step_gdata, current_gdata, request.target_format, request.module_set)
-                on_step_diff_computed_with_config(diff_text, None)
+                step_diff_computed_with_config(diff_text, None)
 
-        def on_step_diff_computed(current_step_index: int, step_config: str, diff_text: ?str, error: ?Exception):
+        def step_diff_computed(current_step_index: int, step_config: str, diff_text: ?str, error: ?Exception):
             """Store step results and move to next step"""
             computed_diff = diff_text if diff_text is not None else ""
 
@@ -926,7 +926,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             """Verify device configuration matches base after rollback (full module-set)"""
             _log.info("Verifying device configuration matches base state after rollback", {"module_set": ALL_MODULE_SET})
 
-            def on_verify_config_retrieved(config_tuple: ?(raw: xml.Node, gdata: ygdata.Node), error: ?Exception):
+            def verify_config_retrieved(config_tuple: ?(raw: xml.Node, gdata: ygdata.Node), error: ?Exception):
                 if error is not None:
                     _log.error("Failed to retrieve config for rollback verification", {"error": str(error)})
                     callback(Exception("Failed to verify rollback state: " + str(error)))
@@ -946,9 +946,9 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                     _log.error("No configuration returned for rollback verification")
                     callback(Exception("Failed to verify rollback state: no configuration returned"))
 
-            _get_netconf_config_parsed(ALL_MODULE_SET, on_verify_config_retrieved)
+            _get_netconf_config_parsed(ALL_MODULE_SET, verify_config_retrieved)
 
-        def on_all_steps_complete():
+        def all_steps_finished():
             """All steps completed, perform rollback"""
             _log.info("All configuration steps completed, starting rollback")
 
@@ -960,16 +960,16 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             if base_xml is not None and base_gdata is not None and final_gdata is not None:
                 if base_gdata_all is not None and final_gdata_all is not None:
                     _log.info("Starting automatic rollback to clean device state using NETCONF", {"module_set": ALL_MODULE_SET})
-                    _rollback_to_config(base_xml, base_gdata_all, final_gdata_all, on_rollback_complete)
+                    _rollback_to_config(base_xml, base_gdata_all, final_gdata_all, rollback_finished)
                 else:
                     _log.error("Full module-set gdata missing for rollback; falling back to request module-set", {"base_gdata_all": base_gdata_all is not None, "final_gdata_all": final_gdata_all is not None})
-                    _rollback_to_config(base_xml, base_gdata, final_gdata, on_rollback_complete)
+                    _rollback_to_config(base_xml, base_gdata, final_gdata, rollback_finished)
             else:
                 _log.error("Missing data for rollback")
-                on_rollback_complete(Exception("Missing data for rollback"))
+                rollback_finished(Exception("Missing data for rollback"))
 
 
-        def on_rollback_complete(rollback_error: ?Exception):
+        def rollback_finished(rollback_error: ?Exception):
             """Rollback complete, verify and finish the conversion"""
             if rollback_error is not None:
                 _mark_error("Rollback failed after successful conversion: " + str(rollback_error))
@@ -977,12 +977,12 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 return
 
             if base_gdata_all is not None:
-                verify_restored_config(base_gdata_all, on_success_rollback_verified)
+                verify_restored_config(base_gdata_all, success_rollback_verified)
             else:
                 _mark_error("Missing base configuration for rollback verification")
                 finish(Exception("Missing base configuration for rollback verification"), None)
 
-        def on_success_rollback_verified(verification_error: ?Exception):
+        def success_rollback_verified(verification_error: ?Exception):
             """Handle rollback verification for successful conversion"""
             if verification_error is not None:
                 _mark_error("Rollback verification failed after successful conversion: " + str(verification_error))
@@ -1011,16 +1011,16 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 current_gdata = steps_gdata[-1]
                 _log.info("Rolling back to initial state after error")
                 if base_gdata_all is not None and latest_gdata_all is not None:
-                    _rollback_to_config(base_xml, base_gdata_all, latest_gdata_all, lambda rollback_error: on_abort_rollback_complete(error, rollback_error))
+                    _rollback_to_config(base_xml, base_gdata_all, latest_gdata_all, lambda rollback_error: abort_rollback_finished(error, rollback_error))
                 else:
                     _log.error("Full module-set gdata missing for rollback after abort; falling back to request module-set", {"base_gdata_all": base_gdata_all is not None, "current_gdata_all": latest_gdata_all is not None})
-                    _rollback_to_config(base_xml, base_gdata, current_gdata, lambda rollback_error: on_abort_rollback_complete(error, rollback_error))
+                    _rollback_to_config(base_xml, base_gdata, current_gdata, lambda rollback_error: abort_rollback_finished(error, rollback_error))
             else:
                 # Either no base config (failed early) or no steps applied - nothing to rollback
                 _log.info("No rollback needed - no changes were applied")
                 finish(Exception(error), None)
 
-        def on_abort_rollback_complete(original_error: str, rollback_error: ?Exception):
+        def abort_rollback_finished(original_error: str, rollback_error: ?Exception):
             """Handle rollback completion after abort"""
             if rollback_error is not None:
                 _mark_error("Rollback failed after abort: " + str(rollback_error))
@@ -1028,12 +1028,12 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                 return
 
             if base_gdata_all is not None:
-                verify_restored_config(base_gdata_all, lambda verification_error: on_abort_rollback_verified(original_error, verification_error))
+                verify_restored_config(base_gdata_all, lambda verification_error: abort_rollback_verified(original_error, verification_error))
             else:
                 _mark_error("Missing base configuration for rollback verification after abort")
                 finish(Exception(original_error + "; missing base configuration for rollback verification"), None)
 
-        def on_abort_rollback_verified(original_error: str, verification_error: ?Exception):
+        def abort_rollback_verified(original_error: str, verification_error: ?Exception):
             """Handle rollback verification after abort"""
             if verification_error is not None:
                 _mark_error("Rollback verification failed after abort: " + str(verification_error))
@@ -1065,14 +1065,14 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
         # For IOS XE, clear the archive log at the beginning of conversion for clean state
         if device_platform == "cisco_iosxe":
-            def on_archive_clear_done(err: ?Exception):
+            def archive_clear_finished(err: ?Exception):
                 if err is None:
-                    _get_netconf_config_parsed(request.module_set, on_base_config_retrieved)
+                    _get_netconf_config_parsed(request.module_set, base_config_retrieved)
                 else:
                     abort("Failed to clear archive log: " + str(err))
-            _clear_iosxe_archive_log(on_archive_clear_done)
+            _clear_iosxe_archive_log(archive_clear_finished)
         else:
-            _get_netconf_config_parsed(request.module_set, on_base_config_retrieved)
+            _get_netconf_config_parsed(request.module_set, base_config_retrieved)
 
     def _handle_input(input_format: str, input_data: str, callback: action(?Exception) -> None):
         """Apply input data using the appropriate input handler"""
@@ -1094,10 +1094,10 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
         """Apply configuration via NETCONF edit-config"""
         _log.info("NETCONF input handler: applying configuration")
 
-        def on_client_success(client: netconf.Client):
+        def client_obtained(client: netconf.Client):
             _log.info("NETCONF client connected successfully")
 
-            def on_edit_config_done(client: netconf.Client, error: ?netconf.NetconfError):
+            def edit_config_finished(client: netconf.Client, error: ?netconf.NetconfError):
                 _log.debug("Edit-config response received")
                 if error is not None:
                     _log.error("Edit-config failed with NETCONF error", {"error": error})
@@ -1107,9 +1107,9 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
                     # Now commit the candidate configuration
                     _log.debug("Sending commit request")
-                    client.commit(on_commit_done)
+                    client.commit(commit_finished)
 
-            def on_commit_done(client: netconf.Client, error: ?netconf.NetconfError):
+            def commit_finished(client: netconf.Client, error: ?netconf.NetconfError):
                 _log.debug("Commit response received")
                 if error is not None:
                     _log.error("Commit failed with NETCONF error", {"error": error})
@@ -1121,13 +1121,13 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             # Apply the input configuration
             _log.debug("Sending edit-config with input", {"input_data": input_data})
             input_xml = xml.decode("<data>{input_data}</data>")
-            _edit_config_with_retry(client, input_xml.children, on_edit_config_done if has_candidate() else on_commit_done, target_datastore())
+            _edit_config_with_retry(client, input_xml.children, edit_config_finished if has_candidate() else commit_finished, target_datastore())
 
-        def on_client_error(error: Exception):
+        def client_failed(error: Exception):
             _log.error("Failed to get NETCONF client", {"error": str(error)})
             callback(error)
 
-        _get_or_create_netconf_client(on_client_success, on_client_error)
+        _get_or_create_netconf_client(client_obtained, client_failed)
 
     def _cli_input(input_data: str, callback: action(?Exception) -> None):
         """Apply CLI configuration via router_client"""
@@ -1146,33 +1146,33 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
         _log.debug("Parsed CLI commands", {"commands": cli_commands, "count": len(cli_commands)})
 
-        def on_client_success(client: router_client.Client):
+        def client_obtained(client: router_client.Client):
 
-            def on_success(response: str):
+            def configured(response: str):
                 _log.info("CLI configuration applied successfully")
                 _log.debug("CLI success response", {"response": response})
                 callback(None)
 
-            def on_error(err: Exception, response: str):
+            def configure_failed(err: Exception, response: str):
                 _log.error("CLI configuration failed", {"error": str(err), "response": response})
                 callback(Exception("CLI configuration error: " + str(err)))
 
             _log.debug("CLI client connected, sending configuration commands")
-            client.configure_and_commit(on_success, on_error, cli_commands)
+            client.configure_and_commit(configured, configure_failed, cli_commands)
 
-        def on_client_error(error: Exception):
+        def client_failed(error: Exception):
             _log.error("Failed to get CLI client", {"error": str(error)})
             callback(error)
 
-        _get_or_create_cli_client(on_client_success, on_client_error)
+        _get_or_create_cli_client(client_obtained, client_failed)
 
     def _get_cli_config(callback: action(?str, ?Exception) -> None):
         """Utility function to get CLI config without managing conversion state"""
         _log.info("CLI config utility: retrieving configuration")
 
-        def on_client_success(client: router_client.Client):
+        def client_obtained(client: router_client.Client):
 
-            def on_cmd_complete(err: ?Exception, response: ?str):
+            def cmd_finished(err: ?Exception, response: ?str):
                 if err is not None:
                     _log.error("CLI config retrieval failed", {"error": str(err)})
                     callback(None, Exception("CLI config error: " + str(err)))
@@ -1185,13 +1185,13 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                     callback(None, Exception("CLI config failed"))
 
             _log.debug("CLI utility client connected, sending show config command")
-            client.cmd(on_cmd_complete, "show configuration")
+            client.cmd(cmd_finished, "show configuration")
 
-        def on_client_error(error: Exception):
+        def client_failed(error: Exception):
             _log.error("Failed to get CLI client", {"error": str(error)})
             callback(None, error)
 
-        _get_or_create_cli_client(on_client_success, on_client_error)
+        _get_or_create_cli_client(client_obtained, client_failed)
 
     def _parse_gdata(raw_xml: xml.Node, module_set: str, context: str) -> (gdata: ?ygdata.Node, error: ?str):
         """Parse XML into gdata with the specified module-set"""
@@ -1216,10 +1216,10 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
         """
         _log.info("Getting NETCONF config with parsing")
 
-        def on_client_success(client: netconf.Client):
+        def client_obtained(client: netconf.Client):
             _log.info("NETCONF client connected successfully")
 
-            def on_get_config_done(client: netconf.Client, response: ?xml.Node, error: ?netconf.NetconfError):
+            def get_config_finished(client: netconf.Client, response: ?xml.Node, error: ?netconf.NetconfError):
                 _log.debug("Get-config response received")
                 if error is not None:
                     _log.error("Get-config failed with NETCONF error", {"error": error})
@@ -1251,22 +1251,22 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                     _log.error("Get-config failed - received None response")
                     result_callback(None, Exception("Get-config failed - received None response"))
 
-            client.get_config(on_get_config_done)
+            client.get_config(get_config_finished)
 
-        def on_client_error(error: Exception):
+        def client_failed(error: Exception):
             _log.error("Failed to get NETCONF client", {"error": str(error)})
             result_callback(None, error)
 
-        _get_or_create_netconf_client(on_client_success, on_client_error)
+        _get_or_create_netconf_client(client_obtained, client_failed)
 
     def _cli_output(result_callback: action(?str, ?Exception) -> None):
         """Retrieve configuration via CLI commands"""
         _log.info("CLI output handler: retrieving configuration")
 
-        def on_client_success(client: router_client.Client):
+        def client_obtained(client: router_client.Client):
             _log.debug("CLI client ready for show configuration")
 
-            def on_cmd_complete(err: ?Exception, response: ?str):
+            def cmd_finished(err: ?Exception, response: ?str):
                 if err is not None:
                     _log.error("CLI show configuration failed", {"error": str(err)})
                     state = "ready"
@@ -1282,23 +1282,23 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
                     result_callback(None, Exception("CLI show configuration failed"))
 
             _log.debug("CLI client connected, sending show configuration command")
-            client.cmd(on_cmd_complete, "show configuration")
+            client.cmd(cmd_finished, "show configuration")
 
-        def on_client_error(error: Exception):
+        def client_failed(error: Exception):
             _log.error("Failed to get CLI client", {"error": str(error)})
             state = "ready"
             result_callback(None, error)
 
-        _get_or_create_cli_client(on_client_success, on_client_error)
+        _get_or_create_cli_client(client_obtained, client_failed)
 
     def _get_cli_diff(result_callback: action(?str, ?Exception) -> None):
         """Get CLI diff using 'show configuration | compare rollback 1'"""
         _log.info("CLI diff handler: getting configuration differences")
 
-        def on_client_success(client: router_client.Client):
+        def client_obtained(client: router_client.Client):
             _log.debug("CLI client ready for diff command")
 
-            def on_cmd_complete(err: ?Exception, response: ?str):
+            def cmd_finished(err: ?Exception, response: ?str):
                 if err is not None:
                     _log.error("CLI diff command failed", {"error": str(err)})
                     result_callback(None, Exception("CLI diff error: " + str(err)))
@@ -1324,13 +1324,13 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
             if diff_command is not None:
                 _log.debug("CLI client connected, sending diff command", {"command": diff_command})
-                client.cmd(on_cmd_complete, diff_command)
+                client.cmd(cmd_finished, diff_command)
 
-        def on_client_error(error: Exception):
+        def client_failed(error: Exception):
             _log.error("Failed to get CLI client", {"error": str(error)})
             result_callback(None, error)
 
-        _get_or_create_cli_client(on_client_success, on_client_error)
+        _get_or_create_cli_client(client_obtained, client_failed)
 
     def _format_adata_with_paths(gdata: ygdata.Node, module_set: str, context: str) -> str:
         """Format gdata as adata and append touched schema paths."""
@@ -1388,19 +1388,19 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             _log.error("No credentials available for configuration", {"config": config_name})
             return
 
-        def on_connect_success(client: netconf.Client):
+        def connected(client: netconf.Client):
             _log.debug("Connected to device for configuration", {"config": config_name})
 
-            def on_edit_config_done(c: netconf.Client, error: ?netconf.NetconfError):
+            def edit_config_finished(c: netconf.Client, error: ?netconf.NetconfError):
                 if error is not None:
                     _log.error("Failed to apply configuration", {"error": error.error_message, "config": config_name})
                     c.close()
                 else:
                     _log.info("Successfully applied configuration", {"config": config_name})
                     # Commit the configuration
-                    c.commit(on_commit_done)
+                    c.commit(commit_finished)
 
-            def on_commit_done(c: netconf.Client, error: ?netconf.NetconfError):
+            def commit_finished(c: netconf.Client, error: ?netconf.NetconfError):
                 if error is not None:
                     _log.error("Failed to commit configuration", {"error": error.error_message, "config": config_name})
                 else:
@@ -1410,17 +1410,17 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             # Parse and apply the config XML
             try:
                 config_xml =  xml.decode("<data>{config}</data>")
-                _edit_config_with_retry(client, config_xml.children, on_edit_config_done if has_candidate() else on_commit_done, target_datastore())
+                _edit_config_with_retry(client, config_xml.children, edit_config_finished if has_candidate() else commit_finished, target_datastore())
             except Exception as e:
                 _log.error("Failed to parse configuration", {"error": str(e), "config": config_name})
                 client.close()
 
-        def on_connect_failure(error: Exception):
+        def connect_failed(error: Exception):
             _log.error("NETCONF connection failed for configuration after retries", {"error": str(error), "config": config_name})
 
         # Create NETCONF client for configuration (unlimited retries for initialization)
         _log.info("Creating NETCONF client for configuration", {"config": config_name})
-        create_netconf_client_with_retry(username, password, on_connect_success, on_connect_failure)
+        create_netconf_client_with_retry(username, password, connected, connect_failed)
 
     def configure_rfc_compliance():
         """Configure the device for RFC/YANG compliant NETCONF operation (Juniper-specific)"""
@@ -1484,7 +1484,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
             _mark_error("Schema initialization failed: missing credentials")
             return
 
-        def on_connect_success(client: netconf.Client):
+        def connected(client: netconf.Client):
             if _is_inactive():
                 client.close()
                 _log.debug("Skipping schema initialization connect callback for inactive device", {"device": instance_id, "state": state})
@@ -1660,11 +1660,11 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
             client.list_schemas(list_schemas)
 
-        def on_connect_failure(error: Exception):
+        def connect_failed(error: Exception):
             _log.error("Failed to connect for schema initialization after retries", {"error": str(error)})
             _mark_error("Schema initialization failed: netconf connect error: " + str(error))
 
-        def on_connect_error(error: Exception):
+        def session_ended(error: Exception):
             # The session has ended. Its schema download is released at once,
             # so that the devices that wait for it need not wait for this
             # device to reconnect.
@@ -1673,7 +1673,7 @@ actor DeviceInstance(auth: WorldCap, log_handler: logging.Handler, platform_name
 
         # Create NETCONF client for schema initialization
         _log.info("Creating NETCONF client for schema initialization", {"host": ip_address, "port": netconf_port})
-        create_netconf_client_with_retry(username, password, on_connect_success, on_connect_failure, on_error=on_connect_error)
+        create_netconf_client_with_retry(username, password, connected, connect_failed, on_error=session_ended)
 
     def __startup__():
         logh.set_handler(log_handler)
@@ -1848,16 +1848,16 @@ actor DeviceManager(config: netclics_config.SystemConfig, container_mgr: contain
         _inc_starting(platform.name)
         _log.info("Starting dynamic device container", {"platform": platform.name, "instance_id": instance_id, "image": image})
 
-        def on_inspected(inspect_info: ?(ip: str, netconf_port: u64, ssh_port: u64, state: str, health: str), inspect_error: ?Exception, inspected_id: str):
+        def inspected(inspect_info: ?(ip: str, netconf_port: u64, ssh_port: u64, state: str, health: str), inspect_error: ?Exception, inspected_id: str):
             if inspect_error is not None:
                 _log.error("Failed to inspect started container", {"platform": platform.name, "instance_id": inspected_id, "error": str(inspect_error)})
                 _dec_starting(platform.name)
 
-                def on_stop_error(stop_error: ?Exception):
+                def stopped(stop_error: ?Exception):
                     if stop_error is not None:
                         _log.warning("Failed to cleanup container after inspect error", {"instance_id": inspected_id, "error": str(stop_error)})
 
-                container_mgr.stop_container(inspected_id, on_stop_error)
+                container_mgr.stop_container(inspected_id, stopped)
                 on_failed("Container inspect failed: " + str(inspect_error))
                 return
 
@@ -1908,20 +1908,20 @@ actor DeviceManager(config: netclics_config.SystemConfig, container_mgr: contain
             _dec_starting(platform.name)
             on_failed("Container inspect returned no data")
 
-        def on_started(started_id: ?str, start_error: ?Exception):
+        def started(started_id: ?str, start_error: ?Exception):
             if start_error is not None:
                 _log.error("Failed to start dynamic container", {"platform": platform.name, "instance_id": instance_id, "error": str(start_error)})
                 _dec_starting(platform.name)
                 on_failed("Container start failed: " + str(start_error))
                 return
             if started_id is not None:
-                container_mgr.inspect_container(started_id, on_inspected)
+                container_mgr.inspect_container(started_id, inspected)
                 return
             _log.error("Dynamic container start returned no instance id", {"platform": platform.name, "instance_id": instance_id})
             _dec_starting(platform.name)
             on_failed("Container start returned no instance id")
 
-        container_mgr.start_container(platform.name, instance_id, image, on_started)
+        container_mgr.start_container(platform.name, instance_id, image, started)
 
     def _schedule_recovery_attempt(platform: netclics_config.PlatformConfig, instance_id: str, reason: str, attempt: int):
         delay = _restart_delay_seconds(attempt)
@@ -1929,13 +1929,13 @@ actor DeviceManager(config: netclics_config.SystemConfig, container_mgr: contain
         after float(delay): _attempt_recovery_start(platform, instance_id, reason, attempt)
 
     def _attempt_recovery_start(platform: netclics_config.PlatformConfig, instance_id: str, reason: str, attempt: int):
-        def on_ready(new_instance_id: str):
+        def restarted(new_instance_id: str):
             _log.info("Recovery restart succeeded", {"platform": platform.name, "instance_id": new_instance_id, "attempt": attempt, "reason": reason})
             if instance_id in recovery_attempts:
                 del recovery_attempts[instance_id]
             recovery_in_progress.discard(instance_id)
 
-        def on_failed(error_msg: str):
+        def restart_failed(error_msg: str):
             _log.error("Recovery restart attempt failed", {"platform": platform.name, "instance_id": instance_id, "attempt": attempt, "error": error_msg, "reason": reason})
             if attempt >= max_recovery_attempts:
                 _log.error("Max recovery attempts reached, giving up", {"platform": platform.name, "instance_id": instance_id, "attempts": attempt})
@@ -1945,7 +1945,7 @@ actor DeviceManager(config: netclics_config.SystemConfig, container_mgr: contain
             recovery_attempts[instance_id] = next_attempt
             _schedule_recovery_attempt(platform, instance_id, reason, next_attempt)
 
-        _start_dynamic_instance(platform, instance_id, on_ready, on_failed)
+        _start_dynamic_instance(platform, instance_id, restarted, restart_failed)
 
     def handle_recovery_request(platform_name: str, instance_id: str, reason: str):
         _log.warning("Recovery requested for device", {"platform": platform_name, "instance_id": instance_id, "reason": reason})
@@ -1978,12 +1978,12 @@ actor DeviceManager(config: netclics_config.SystemConfig, container_mgr: contain
             recovery_in_progress.discard(instance_id)
             return
 
-        def on_stopped(stop_error: ?Exception):
+        def stopped(stop_error: ?Exception):
             if stop_error is not None:
                 _log.warning("Failed to stop container during recovery", {"platform": platform.name, "instance_id": instance_id, "error": str(stop_error)})
             _schedule_recovery_attempt(platform, instance_id, reason, attempt)
 
-        container_mgr.stop_container(instance_id, on_stopped)
+        container_mgr.stop_container(instance_id, stopped)
 
     def start_device(platform: netclics_config.PlatformConfig):
         """Start a new device instance (only for dynamically managed platforms)"""
@@ -1992,13 +1992,13 @@ actor DeviceManager(config: netclics_config.SystemConfig, container_mgr: contain
 
         instance_id = _make_instance_id(platform.name)
 
-        def on_ready(instance_id: str):
+        def started(instance_id: str):
             _log.info("Dynamic device instance initialized", {"platform": platform.name, "instance_id": instance_id})
 
-        def on_failed(error_msg: str):
+        def start_failed(error_msg: str):
             _log.error("Failed to start dynamic container", {"platform": platform.name, "instance_id": instance_id, "error": error_msg})
 
-        _start_dynamic_instance(platform, instance_id, on_ready, on_failed)
+        _start_dynamic_instance(platform, instance_id, started, start_failed)
 
     def initialize_min_instances():
         """Initialize specified instances and start minimum number of container instances for each platform"""
@@ -2522,7 +2522,7 @@ actor MCPServer(convert_fn: action(ConvertRequest, action(?(base_config: str, st
                 return
 
             # Define callback for when conversion completes
-            def on_conversion_done(result: ?(base_config: str, steps: list[(input: str, config: str, diff: str)]), error: ?Exception):
+            def conversion_finished(result: ?(base_config: str, steps: list[(input: str, config: str, diff: str)]), error: ?Exception):
                 if error is None and result is not None:
                     content_parts = []
 
@@ -2550,7 +2550,7 @@ actor MCPServer(convert_fn: action(ConvertRequest, action(?(base_config: str, st
                     _send_error_response(request_id, MCP_INTERNAL_ERROR, "Conversion failed: " + error_msg, respond, "convert_config-failure")
 
             # Execute conversion
-            convert_fn(convert_req, on_conversion_done)
+            convert_fn(convert_req, conversion_finished)
 
         except Exception as e:
             _send_error_response(request_id, MCP_INTERNAL_ERROR, str(e), respond, "convert_config")
@@ -2666,7 +2666,7 @@ actor WebServ(listen_cap: net.TCPListenCap, http_port: ?int, director, log_handl
                 convert_req = ConvertRequest.from_json(body_dict)
                 _log.info("ConvertRequest created", {"input_format": convert_req.format, "output_format": convert_req.target_format, "platform": convert_req.platform})
 
-                def on_conversion_done(result: ?(base_config: str, steps: list[(input: str, config: str, diff: str)]), error: ?Exception):
+                def conversion_finished(result: ?(base_config: str, steps: list[(input: str, config: str, diff: str)]), error: ?Exception):
                     _log.debug("Conversion completed, preparing HTTP response")
                     if error is None and result is not None:
                         _log.info("Conversion successful")
@@ -2690,7 +2690,7 @@ actor WebServ(listen_cap: net.TCPListenCap, http_port: ?int, director, log_handl
                     _log.debug("Sending HTTP response", {"response_length": len(response_str)})
                     respond(200, {"Content-Type": "application/json"}, response_str.encode())
 
-                director.convert(convert_req, on_conversion_done)
+                director.convert(convert_req, conversion_finished)
             except Exception as e:
                 error_dict = {"success": False, "error": str(e)}
                 error_str = std.json.encode(error_dict)
@@ -2786,35 +2786,35 @@ actor WebServ(listen_cap: net.TCPListenCap, http_port: ?int, director, log_handl
                 respond(status, headers, body)
             router.serve(request, send_response)
 
-        def _on_http_server_request(server, request, respond):
+        def _http_request_received(server, request, respond):
             _serve_with_router(request, respond)
 
-        def _on_https_server_request(server, request, respond):
+        def _https_request_received(server, request, respond):
             _serve_with_router(request, respond)
 
-        def _on_http_accept(server):
-            server.cb_install(_on_http_server_request, _on_http_server_error)
+        def _http_accepted(server):
+            server.cb_install(_http_request_received, _http_server_failed)
 
-        def _on_https_accept(server):
-            server.cb_install(_on_https_server_request, _on_https_server_error)
+        def _https_accepted(server):
+            server.cb_install(_https_request_received, _https_server_failed)
 
-        def _on_http_server_error(server, error):
+        def _http_server_failed(server, error):
             _log.error("HTTP server error", {"error": error})
 
-        def _on_https_server_error(server, error):
+        def _https_server_failed(server, error):
             _log.error("HTTPS server error", {"error": error})
 
-        def _on_http_listen(listener: std.http.Listener, error: ?str):
+        def _http_listened(listener: std.http.Listener, error: ?str):
             if error is not None:
                 _log.error("HTTP listen error", {"error": error})
 
-        def _on_https_listen(listener: std.http.TLSListener, error: ?str):
+        def _https_listened(listener: std.http.TLSListener, error: ?str):
             if error is not None:
                 _log.error("HTTPS listen error", {"error": error})
 
         http_server: ?std.http.Listener = None
         if http_port is not None:
-            http_server = std.http.Listener(listen_cap, "::", http_port, _on_http_accept, on_listen=_on_http_listen)
+            http_server = std.http.Listener(listen_cap, "::", http_port, _http_accepted, on_listen=_http_listened)
         else:
             _log.warning("HTTP endpoint disabled")
 
@@ -2826,8 +2826,8 @@ actor WebServ(listen_cap: net.TCPListenCap, http_port: ?int, director, log_handl
                 https_port,
                 tls_cert_pem,
                 tls_key_pem,
-                _on_https_accept,
-                on_listen=_on_https_listen
+                _https_accepted,
+                on_listen=_https_listened
             )
         else:
             _log.warning("HTTPS endpoint disabled")

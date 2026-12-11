@@ -92,7 +92,7 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
         cmd = ["docker", "rm", "-f", instance_id]
         _log.info("Removing container", {"instance_id": instance_id})
 
-        def on_exit(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
+        def exited(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
             if exit_code == 0:
                 cb(None)
                 return
@@ -104,13 +104,13 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
 
             cb(Exception("docker rm failed for {instance_id}: {stderr}"))
 
-        def on_error(p: Process, error: str):
+        def failed(p: Process, error: str):
             cb(Exception("Failed to run docker rm for {instance_id}: {error}"))
 
-        process.run(cmd, on_exit, on_error, None, None)
+        process.run(cmd, exited, failed, None, None)
 
     def _run_container(run_cmd: list[str], on_started: action() -> None, on_run_failed: action(str) -> None, on_run_error: action(Process, str) -> None):
-        def on_exit(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
+        def exited(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
             if exit_code == 0:
                 on_started()
                 return
@@ -118,10 +118,10 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
             stderr = err.decode()
             on_run_failed(stderr)
 
-        def on_error(p: Process, error: str):
+        def failed(p: Process, error: str):
             on_run_error(p, error)
 
-        process.run(run_cmd, on_exit, on_error, None, None)
+        process.run(run_cmd, exited, failed, None, None)
 
     def start_container(platform_name: str, instance_id: str, container_image: str, cb: action(?str, ?Exception) -> None):
         if container_image == "":
@@ -154,17 +154,17 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
                 _log.info("Starting CRPD container", {"instance_id": instance_id, "platform": platform_name})
                 _log.debug("Running command", {"command": " ".join(run_cmd)})
 
-                def on_init_exit(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
+                def init_exited(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
                     if exit_code == 0:
                         cb(instance_id, None)
                     else:
                         stderr = err.decode()
                         cb(None, Exception("docker exec startup command failed for {instance_id}: {stderr}"))
 
-                def on_init_error(p: Process, error: str):
+                def init_failed(p: Process, error: str):
                     cb(None, Exception("Failed to initialize CRPD startup config for {instance_id}: {error}"))
 
-                def on_run_error(p: Process, error: str):
+                def run_errored(p: Process, error: str):
                     cb(None, Exception("Failed to run docker container for {instance_id}: {error}"))
 
                 def wait_for_crpd_ready(attempt: int):
@@ -174,7 +174,7 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
 
                     log_cmd = ["docker", "logs", "--tail", "200", instance_id]
 
-                    def on_logs_exit(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
+                    def logs_exited(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
                         if exit_code != 0:
                             stderr = err.decode()
                             _log.debug("docker logs failed while waiting for cRPD readiness", {"instance_id": instance_id, "attempt": attempt, "stderr": stderr})
@@ -184,26 +184,26 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
                         output = out.decode()
                         if ready_message in output:
                             _log.info("cRPD mgmt daemon ready", {"instance_id": instance_id, "attempt": attempt})
-                            process.run(init_cmd, on_init_exit, on_init_error, None, None)
+                            process.run(init_cmd, init_exited, init_failed, None, None)
                             return
 
                         _log.debug("cRPD mgmt daemon not ready yet", {"instance_id": instance_id, "attempt": attempt})
                         after ready_poll_interval: wait_for_crpd_ready(attempt + 1)
 
-                    def on_logs_error(p: Process, error: str):
+                    def logs_failed(p: Process, error: str):
                         _log.debug("Failed to read cRPD logs while waiting for readiness", {"instance_id": instance_id, "attempt": attempt, "error": error})
                         after ready_poll_interval: wait_for_crpd_ready(attempt + 1)
 
-                    process.run(log_cmd, on_logs_exit, on_logs_error, None, None)
+                    process.run(log_cmd, logs_exited, logs_failed, None, None)
 
-                def on_started():
+                def started():
                     _log.debug("Container started; waiting for cRPD mgmt daemon readiness", {"instance_id": instance_id, "message": ready_message})
                     wait_for_crpd_ready(0)
 
-                def on_run_failed(stderr: str):
+                def run_failed(stderr: str):
                     cb(None, Exception("docker run failed for {instance_id}: {stderr}"))
 
-                _run_container(run_cmd, on_started, on_run_failed, on_run_error)
+                _run_container(run_cmd, started, run_failed, run_errored)
                 return
 
             if "xrd" in lower_platform or "iosxr" in lower_platform:
@@ -239,29 +239,29 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
                         "ip", "link", "add", iface_name, "type", "dummy"
                     ]
 
-                    def on_add_exit(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
+                    def add_exited(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
                         if exit_code == 0:
                             add_dummy_interface(port + 1)
                         else:
                             stderr = err.decode()
                             cb(None, Exception("docker exec failed while adding {iface_name} on {instance_id}: {stderr}"))
 
-                    def on_add_error(p: Process, error: str):
+                    def add_failed(p: Process, error: str):
                         cb(None, Exception("Failed to add {iface_name} interface on {instance_id}: {error}"))
 
-                    process.run(add_cmd, on_add_exit, on_add_error, None, None)
+                    process.run(add_cmd, add_exited, add_failed, None, None)
 
-                def on_run_error(p: Process, error: str):
+                def run_errored(p: Process, error: str):
                     cb(None, Exception("Failed to run IOS XRd container for {instance_id}: {error}"))
 
-                def on_started():
+                def started():
                     _log.debug("IOS XRd container started, creating dummy interfaces", {"instance_id": instance_id})
                     after 1.0: add_dummy_interface(0)
 
-                def on_run_failed(stderr: str):
+                def run_failed(stderr: str):
                     cb(None, Exception("docker run failed for {instance_id}: {stderr}"))
 
-                _run_container(run_cmd, on_started, on_run_failed, on_run_error)
+                _run_container(run_cmd, started, run_failed, run_errored)
                 return
 
             if "iosxe" in lower_platform or "ios xe" in lower_platform:
@@ -280,23 +280,23 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
                 _log.info("Starting IOS XE container", {"instance_id": instance_id, "platform": platform_name})
                 _log.debug("Running command", {"command": " ".join(run_cmd)})
 
-                def on_run_error(p: Process, error: str):
+                def run_errored(p: Process, error: str):
                     cb(None, Exception("Failed to run IOS XE container for {instance_id}: {error}"))
 
-                def on_started():
+                def started():
                     cb(instance_id, None)
 
-                def on_run_failed(stderr: str):
+                def run_failed(stderr: str):
                     cb(None, Exception("docker run failed for {instance_id}: {stderr}"))
 
-                _run_container(run_cmd, on_started, on_run_failed, on_run_error)
+                _run_container(run_cmd, started, run_failed, run_errored)
                 return
 
             cb(None, ValueError("Unsupported platform startup flow: " + platform_name))
 
         _log.debug("Checking for existing container", {"instance_id": instance_id})
 
-        def on_inspected(inspect_info: ?(ip: str, netconf_port: u64, ssh_port: u64, state: str, health: str), inspect_error: ?Exception, inspected_id: str):
+        def inspected(inspect_info: ?(ip: str, netconf_port: u64, ssh_port: u64, state: str, health: str), inspect_error: ?Exception, inspected_id: str):
             if inspect_error is not None:
                 error_text = str(inspect_error).lower()
                 if ("no such" in error_text) or ("not found" in error_text):
@@ -315,23 +315,23 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
 
                 _log.warning("Existing container not running; removing", {"instance_id": instance_id, "platform": platform_name, "state": state})
 
-                def on_removed(remove_error: ?Exception):
+                def removed(remove_error: ?Exception):
                     if remove_error is None:
                         start_new_container()
                     else:
                         cb(None, remove_error)
 
-                _remove_container(instance_id, on_removed)
+                _remove_container(instance_id, removed)
                 return
             cb(None, Exception("docker inspect returned no data for {instance_id}"))
 
-        inspect_container(instance_id, on_inspected)
+        inspect_container(instance_id, inspected)
 
     def inspect_container(instance_id: str, cb: action(?(ip: str, netconf_port: u64, ssh_port: u64, state: str, health: str), ?Exception, str) -> None):
         cmd = ["docker", "inspect", instance_id]
         _log.debug("Inspecting container", {"instance_id": instance_id, "command": " ".join(cmd)})
 
-        def on_exit(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
+        def exited(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
             if exit_code != 0:
                 stderr = err.decode()
                 cb(None, Exception("docker inspect failed for {instance_id}: {stderr}"), instance_id)
@@ -343,26 +343,26 @@ actor ContainerManager(process: EnvProcess, log_handler: logging.Handler):
             except Exception as e:
                 cb(None, e, instance_id)
 
-        def on_error(p: Process, error: str):
+        def failed(p: Process, error: str):
             cb(None, Exception("Failed to run docker inspect for {instance_id}: {error}"), instance_id)
 
-        process.run(cmd, on_exit, on_error, None, None)
+        process.run(cmd, exited, failed, None, None)
 
     def stop_container(instance_id: str, cb: action(?Exception) -> None):
         cmd = ["docker", "stop", instance_id]
         _log.info("Stopping container", {"instance_id": instance_id})
 
-        def on_exit(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
+        def exited(p: Process, exit_code: int, signal: int, out: bytes, err: bytes):
             if exit_code == 0:
                 cb(None)
             else:
                 stderr = err.decode()
                 cb(Exception("docker stop failed for {instance_id}: {stderr}"))
 
-        def on_error(p: Process, error: str):
+        def failed(p: Process, error: str):
             cb(Exception("Failed to run docker stop for {instance_id}: {error}"))
 
-        process.run(cmd, on_exit, on_error, None, None)
+        process.run(cmd, exited, failed, None, None)
 
     def __startup__():
         logh.set_handler(log_handler)
