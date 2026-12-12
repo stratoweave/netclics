@@ -6,13 +6,13 @@ dependencies = {
     ),
     "netcli": (
         repo_url="https://github.com/stratoweave/netcli.git",
-        url="https://github.com/stratoweave/netcli/archive/e5aa78ce4c29e024e06adcc4dbcd80a3831a6f24.zip",
-        hash="N-V-__8AAIMUAgBEwBBTiSwBe0pUHSBukQ3JayEGYqkIVaaG"
+        url="https://github.com/stratoweave/netcli/archive/628bf620cc43185b0f49f5ba9b0ef03dfec247a8.zip",
+        hash="N-V-__8AABIUAgCEDkQMu7sE8HugG8upqd6EGYRxBkc_G7Zt"
     ),
     "stratoweave": (
         repo_url="https://github.com/stratoweave/stratoweave",
-        url="https://github.com/stratoweave/stratoweave/archive/56d474851cf98128cad9f39a45716eb9574c5381.zip",
-        hash="N-V-__8AACgNrgBndYw0GIJJTl6hknX65UXiBr6eMJDOiBrz"
+        url="https://github.com/stratoweave/stratoweave/archive/f078962c21827cb3599edd09a4206e3dd3e6900c.zip",
+        hash="N-V-__8AAOMqrgDYy9vOx7kd65ntQJij4rvcXmwt7zCRV2Wt"
     ),
     "yang": (
         follows="stratoweave.yang"
