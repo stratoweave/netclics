@@ -11,8 +11,8 @@ dependencies = {
     ),
     "stratoweave": (
         repo_url="https://github.com/stratoweave/stratoweave",
-        url="https://github.com/stratoweave/stratoweave/archive/4683f0bfd49abd445db877ff2a0b0b097c795f25.zip",
-        hash="N-V-__8AAIzisgAZvn7AVr46ab-1I09DARV5iiGbHfsC36Lr"
+        url="https://github.com/stratoweave/stratoweave/archive/5938888628a70c812b04d4bffef6fcabccd2735f.zip",
+        hash="N-V-__8AANyB5wCXVNpRyWg2VTJD2uJ0k3RYNGrMrD9-l_Ta"
     ),
     "yang": (
         follows="stratoweave.yang"
